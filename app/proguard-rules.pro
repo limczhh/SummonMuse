@@ -1,0 +1,1 @@
+-keep class com.mi.summon.muse.hook.HookEntry { *; }

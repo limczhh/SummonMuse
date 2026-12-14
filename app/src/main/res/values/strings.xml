@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SummonMuse</string>
+    <string name="module_description">长按电源键唤起 Muse 数字助理，替代超级小爱</string>
+</resources>
