@@ -49,7 +49,23 @@ class HookEntry : XposedModule() {
         when (param.packageName) {
             // system_server 首包回调被 onSystemServerStarting 替代，这里仅兜底
             "android" -> installSystemHooks(param.classLoader)
-            "com.miui.voiceassist" -> installXiaoAiDisable(param.classLoader)
+            "com.miui.voiceassist" -> {
+                installXiaoAiDisable(param.classLoader)
+                VoiceWakeHook.installVoiceAssistHooks(
+                    param.classLoader,
+                    ::deoptimize,
+                    ::installHook,
+                    ::currentApplication,
+                )
+            }
+            "com.miui.voicetrigger" -> {
+                VoiceWakeHook.installVoiceTriggerHooks(
+                    param.classLoader,
+                    ::deoptimize,
+                    ::installHook,
+                    ::currentApplication,
+                )
+            }
         }
     }
 
@@ -72,28 +88,61 @@ class HookEntry : XposedModule() {
         SummonLog.module = this
         param.oldHookHandles.forEach { runCatching { it.unhook() } }
         val cl = findTargetClassLoader(param) ?: return
-        if (param.processName == "system" || param.processName == "system_server") {
-            systemHooksInstalled = false
-            installSystemHooks(cl)
-            writeAssistantSettings(systemContext())
-        } else {
-            installXiaoAiDisable(cl)
+        val process = param.processName
+        when {
+            process == "system" || process == "system_server" -> {
+                systemHooksInstalled = false
+                installSystemHooks(cl)
+                val sysCtx = systemContext()
+                writeAssistantSettings(sysCtx)
+                registerUserReceiver(sysCtx)
+            }
+            process == "com.miui.voiceassist" || process.startsWith("com.miui.voiceassist:") -> {
+                installXiaoAiDisable(cl)
+                VoiceWakeHook.installVoiceAssistHooks(
+                    cl,
+                    ::deoptimize,
+                    ::installHook,
+                    ::currentApplication,
+                )
+            }
+            process == "com.miui.voicetrigger" || process.startsWith("com.miui.voicetrigger:") -> {
+                VoiceWakeHook.installVoiceTriggerHooks(
+                    cl,
+                    ::deoptimize,
+                    ::installHook,
+                    ::currentApplication,
+                )
+            }
+            else -> SummonLog.w("onHotReloaded skipped unknown process=$process")
         }
     }
 
     private fun findTargetClassLoader(param: HotReloadedParam): ClassLoader? {
         val candidates = listOfNotNull(
+            currentApplication()?.classLoader,
             param.oldHookHandles.firstOrNull()?.executable?.declaringClass?.classLoader,
             systemContext()?.classLoader,
             ClassLoader.getSystemClassLoader(),
             Thread.currentThread().contextClassLoader,
             javaClass.classLoader?.parent,
         ).distinct()
-        for (candidate in candidates) {
-            val ok = runCatching {
-                Class.forName("com.android.server.policy.PhoneWindowManager", false, candidate)
-            }.isSuccess || param.processName.startsWith("com.miui.voiceassist")
-            if (ok) return candidate
+        val process = param.processName
+        val probeClass = when {
+            process == "system" || process == "system_server" ->
+                "com.android.server.policy.PhoneWindowManager"
+            process == "com.miui.voiceassist" || process.startsWith("com.miui.voiceassist:") ->
+                "com.xiaomi.voiceassistant.VoiceService"
+            process == "com.miui.voicetrigger" || process.startsWith("com.miui.voicetrigger:") ->
+                "com.miui.voicetrigger.VoiceTriggerService"
+            else -> null
+        }
+        if (probeClass != null) {
+            for (candidate in candidates) {
+                if (runCatching { Class.forName(probeClass, false, candidate) }.isSuccess) {
+                    return candidate
+                }
+            }
         }
         return candidates.firstOrNull()
     }
@@ -270,14 +319,17 @@ class HookEntry : XposedModule() {
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_USER_UNLOCKED)
                 addAction(Intent.ACTION_BOOT_COMPLETED)
+                addAction(VoiceWakeHook.ACTION_VOICE_WAKE)
             }
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(receiverContext: Context, intent: Intent) {
-                    if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-                        blockBootRewrite = false
-                        return
+                    when (intent.action) {
+                        Intent.ACTION_BOOT_COMPLETED -> {
+                            blockBootRewrite = false
+                        }
+                        VoiceWakeHook.ACTION_VOICE_WAKE -> summon(receiverContext)
+                        else -> writeAssistantSettings(receiverContext)
                     }
-                    writeAssistantSettings(receiverContext)
                 }
             }
             context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
@@ -318,9 +370,10 @@ class HookEntry : XposedModule() {
     private fun summon(context: Context): Boolean {
         val now = System.currentTimeMillis()
         if (now - lastSummonAt < 1500) return true
-        lastSummonAt = now
         writeAssistantSettings(context)
-        return showVoiceInteractionSession()
+        val ok = showVoiceInteractionSession()
+        if (ok) lastSummonAt = now
+        return ok
     }
 
     private fun showVoiceInteractionSession(): Boolean = runCatching {
