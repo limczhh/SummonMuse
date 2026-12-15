@@ -19,8 +19,8 @@ android {
         applicationId = "com.mi.summon.muse"
         minSdk = 33
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.2.0"
+        versionCode = 3
+        versionName = "1.3.0"
     }
 
     signingConfigs {

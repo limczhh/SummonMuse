@@ -12,10 +12,11 @@ LSPosed 模块：HyperOS 长按电源键与语音唤醒唤起 Muse 数字助理�
 
 ## 使用前提
 
-- HyperOS（小米 15 Ultra / HyperOS 4 实测），LSPosed API 101+，作用域 `system` + `com.miui.voiceassist` + `com.miui.voicetrigger`
+- HyperOS（小米 15 Ultra / HyperOS 4 实测），LSPosed API 101+，作用域 `system` + `com.miui.voiceassist` + `com.miui.voicetrigger` + `com.facebook.aura`
 - 设置 → 辅助功能 → 快捷手势，开启「长按电源键唤起超级小爱」
 - 如需语音唤醒：在系统设置中开启语音唤醒（默认及自定义唤醒词均会唤起 Muse；唤醒后等待 Muse 界面出现再说话，连说指令不传递）
 - 给 Muse 应用授予「后台弹出界面」权限
+- 如需锁屏唤醒：给 Muse 应用开启「锁屏显示」权限
 - （可选，推荐）给 Muse 应用开启「自启动」，省电策略设为「无限制」
 
 ## 构建

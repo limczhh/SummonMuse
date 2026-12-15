@@ -66,6 +66,13 @@ class HookEntry : XposedModule() {
                     ::currentApplication,
                 )
             }
+            "com.facebook.aura" -> {
+                MuseOverlayHook.install(
+                    param.classLoader,
+                    ::deoptimize,
+                    ::installHook,
+                )
+            }
         }
     }
 
@@ -114,6 +121,13 @@ class HookEntry : XposedModule() {
                     ::currentApplication,
                 )
             }
+            process == "com.facebook.aura" || process.startsWith("com.facebook.aura:") -> {
+                MuseOverlayHook.install(
+                    cl,
+                    ::deoptimize,
+                    ::installHook,
+                )
+            }
             else -> SummonLog.w("onHotReloaded skipped unknown process=$process")
         }
     }
@@ -128,18 +142,20 @@ class HookEntry : XposedModule() {
             javaClass.classLoader?.parent,
         ).distinct()
         val process = param.processName
-        val probeClass = when {
+        val probeClasses = when {
             process == "system" || process == "system_server" ->
-                "com.android.server.policy.PhoneWindowManager"
+                listOf("com.android.server.policy.PhoneWindowManager")
             process == "com.miui.voiceassist" || process.startsWith("com.miui.voiceassist:") ->
-                "com.xiaomi.voiceassistant.VoiceService"
+                listOf("com.xiaomi.voiceassistant.VoiceService")
             process == "com.miui.voicetrigger" || process.startsWith("com.miui.voicetrigger:") ->
-                "com.miui.voicetrigger.VoiceTriggerService"
-            else -> null
+                listOf("com.miui.voicetrigger.VoiceTriggerService")
+            process == "com.facebook.aura" || process.startsWith("com.facebook.aura:") ->
+                MuseOverlayHook.CANDIDATE_CLASSES
+            else -> emptyList()
         }
-        if (probeClass != null) {
+        if (probeClasses.isNotEmpty()) {
             for (candidate in candidates) {
-                if (runCatching { Class.forName(probeClass, false, candidate) }.isSuccess) {
+                if (probeClasses.any { runCatching { Class.forName(it, false, candidate) }.isSuccess }) {
                     return candidate
                 }
             }
