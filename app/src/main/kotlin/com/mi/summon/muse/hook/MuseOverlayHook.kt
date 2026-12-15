@@ -2,10 +2,12 @@ package com.mi.summon.muse.hook
 
 import android.app.Activity
 import android.app.KeyguardManager
+import android.content.Context
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.WindowManager
+import com.mi.summon.muse.core.InputMode
 import com.mi.summon.muse.core.SummonLog
 import io.github.libxposed.api.XposedInterface.Chain
 import io.github.libxposed.api.XposedInterface.Hooker
@@ -13,12 +15,13 @@ import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
 /**
- * Muse 助理界面锁屏直显：
+ * Muse 助理界面锁屏直显与输入模式控制：
  * 1. 拦截 com.facebook.aura 进程内 KeyguardManager#requestDismissKeyguard 所有重载，
  *    若带 KeyguardDismissCallback 则在主线程回调 onDismissSucceeded()；
  * 2. 在 com.facebook.aura 进程内 Hook KeyguardManager#isKeyguardLocked 与 #isDeviceLocked
  *    （含带 userId 重载），一律返回 false；
- * 3. 在 HatchAssistOverlayActivity#onCreate 与 #onResume 中应用锁屏显示标志并清除 FLAG_DISMISS_KEYGUARD。
+ * 3. 在 HatchAssistOverlayActivity#onCreate 与 #onResume 中应用锁屏显示标志并清除 FLAG_DISMISS_KEYGUARD；
+ * 4. 在 HatchAssistOverlayViewModel#onSessionShown(boolean) 与 #onInvokedAgain() 中应用 InputMode。
  */
 internal object MuseOverlayHook {
 
@@ -26,6 +29,8 @@ internal object MuseOverlayHook {
         "com.facebook.aura.assist.HatchAssistOverlayActivity",
         "com.facebook.aura.HatchAssistOverlayActivity",
     )
+
+    private const val VIEW_MODEL_CLASS = "com.facebook.aura.assist.HatchAssistOverlayViewModel"
 
     @Suppress("DEPRECATION")
     private const val LOCK_SCREEN_WINDOW_FLAGS =
@@ -42,6 +47,7 @@ internal object MuseOverlayHook {
     ) {
         hookKeyguardDismiss(deoptimize, installHook)
         hookKeyguardLockQueries(deoptimize, installHook)
+        hookOverlayViewModel(cl, deoptimize, installHook)
 
         val targetClass = CANDIDATE_CLASSES.firstNotNullOfOrNull { name ->
             runCatching { Class.forName(name, false, cl) }.getOrNull()
@@ -217,6 +223,116 @@ internal object MuseOverlayHook {
             }
         }.onFailure {
             SummonLog.w("apply lock flags failed on ${activity.javaClass.simpleName}", it)
+        }
+    }
+
+    // ---------- 输入模式控制 ----------
+
+    private fun hookOverlayViewModel(
+        cl: ClassLoader,
+        deoptimize: (Method) -> Unit,
+        installHook: (Method, String, Hooker) -> Unit,
+    ) {
+        val vmClass = runCatching { Class.forName(VIEW_MODEL_CLASS, false, cl) }.getOrNull()
+        if (vmClass == null) {
+            SummonLog.w("$VIEW_MODEL_CLASS not found in com.facebook.aura")
+            return
+        }
+
+        val onSessionShown = findMethodInHierarchy(
+            vmClass,
+            "onSessionShown",
+            Boolean::class.javaPrimitiveType!!,
+        )
+        if (onSessionShown == null) {
+            SummonLog.w("$VIEW_MODEL_CLASS#onSessionShown(boolean) not found")
+        } else {
+            runCatching {
+                deoptimize(onSessionShown)
+                installHook(
+                    onSessionShown,
+                    "muse-vm-onSessionShown",
+                    object : Hooker {
+                        override fun intercept(chain: Chain): Any? {
+                            val vm = chain.thisObject ?: return chain.proceed()
+                            val mode = readInputMode(vm)
+                            if (mode == InputMode.VOICE) {
+                                return chain.proceed()
+                            }
+                            val result = chain.proceed(arrayOf(false))
+                            if (mode == InputMode.TEXT_KEYBOARD) {
+                                requestComposerFocus(vm)
+                            }
+                            return result
+                        }
+                    },
+                )
+            }.onFailure {
+                SummonLog.w("$VIEW_MODEL_CLASS#onSessionShown hook failed", it)
+            }
+        }
+
+        val onInvokedAgain = findMethodInHierarchy(vmClass, "onInvokedAgain")
+        if (onInvokedAgain == null) {
+            SummonLog.w("$VIEW_MODEL_CLASS#onInvokedAgain() not found")
+        } else {
+            runCatching {
+                deoptimize(onInvokedAgain)
+                installHook(
+                    onInvokedAgain,
+                    "muse-vm-onInvokedAgain",
+                    object : Hooker {
+                        override fun intercept(chain: Chain): Any? {
+                            val vm = chain.thisObject ?: return chain.proceed()
+                            val mode = readInputMode(vm)
+                            if (mode == InputMode.VOICE) {
+                                return chain.proceed()
+                            }
+                            if (mode == InputMode.TEXT_KEYBOARD) {
+                                requestComposerFocus(vm)
+                            }
+                            return null
+                        }
+                    },
+                )
+            }.onFailure {
+                SummonLog.w("$VIEW_MODEL_CLASS#onInvokedAgain hook failed", it)
+            }
+        }
+    }
+
+    private fun readInputMode(viewModel: Any): InputMode {
+        val context = resolveContext(viewModel)
+        if (context == null) {
+            SummonLog.w("readInputMode: context unavailable, fallback to VOICE")
+            return InputMode.VOICE
+        }
+        return runCatching {
+            InputMode.read(context.contentResolver)
+        }.onFailure {
+            SummonLog.w("readInputMode failed, fallback to VOICE", it)
+        }.getOrDefault(InputMode.VOICE)
+    }
+
+    private fun resolveContext(viewModel: Any): Context? =
+        runCatching {
+            viewModel.javaClass.getField("context").get(viewModel) as? Context
+        }.getOrNull() ?: runCatching {
+            Class.forName("android.app.ActivityThread")
+                .getMethod("currentApplication")
+                .invoke(null) as? Context
+        }.getOrNull()
+
+    private fun requestComposerFocus(viewModel: Any) {
+        runCatching {
+            val convVm = viewModel.javaClass.getMethod("getConversationViewModel").invoke(viewModel)
+            if (convVm == null) {
+                SummonLog.w("requestComposerFocus skipped: conversationViewModel is null")
+                return
+            }
+            convVm.javaClass.getMethod("requestComposerFocus").invoke(convVm)
+        }.onFailure {
+            SummonLog.w("requestComposerFocus failed", it)
         }
     }
 }

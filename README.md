@@ -1,6 +1,6 @@
 # SummonMuse
 
-LSPosed 模块：HyperOS 长按电源键与语音唤醒唤起 Muse 数字助理，替代超级小爱。
+LSPosed 模块：HyperOS 长按电源键与语音唤醒唤起 Muse 数字助理，替代超级小爱。长按电源键唤醒时直接进入文字输入并弹出键盘。
 
 ## 原理
 

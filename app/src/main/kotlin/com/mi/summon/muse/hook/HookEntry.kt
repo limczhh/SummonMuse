@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
 import android.provider.Settings
+import com.mi.summon.muse.core.InputMode
 import com.mi.summon.muse.core.SummonLog
 import io.github.libxposed.api.XposedInterface.Chain
 import io.github.libxposed.api.XposedInterface.Hooker
@@ -186,7 +187,7 @@ class HookEntry : XposedModule() {
                         return chain.proceed()
                     }
                     val context = findContext(chain.thisObject) ?: currentApplication()
-                    if (context != null && summon(context)) return true
+                    if (context != null && summon(context, InputMode.TEXT_KEYBOARD)) return true
                     return chain.proceed()
                 }
             })
@@ -207,7 +208,7 @@ class HookEntry : XposedModule() {
                             override fun intercept(chain: Chain): Any? {
                                 val context = findContext(chain.thisObject)
                                     ?: currentApplication()
-                                if (context != null && summon(context)) {
+                                if (context != null && summon(context, InputMode.TEXT_KEYBOARD)) {
                                     return interceptResult(method)
                                 }
                                 return chain.proceed()
@@ -343,7 +344,8 @@ class HookEntry : XposedModule() {
                         Intent.ACTION_BOOT_COMPLETED -> {
                             blockBootRewrite = false
                         }
-                        VoiceWakeHook.ACTION_VOICE_WAKE -> summon(receiverContext)
+                        VoiceWakeHook.ACTION_VOICE_WAKE ->
+                            summon(receiverContext, InputMode.VOICE)
                         else -> writeAssistantSettings(receiverContext)
                     }
                 }
@@ -383,10 +385,13 @@ class HookEntry : XposedModule() {
 
     @Volatile private var lastSummonAt = 0L
 
-    private fun summon(context: Context): Boolean {
+    private fun summon(context: Context, mode: InputMode): Boolean {
         val now = System.currentTimeMillis()
         if (now - lastSummonAt < 1500) return true
         writeAssistantSettings(context)
+        runCatching {
+            InputMode.write(context.contentResolver, mode)
+        }.onFailure { SummonLog.w("write input mode failed", it) }
         val ok = showVoiceInteractionSession()
         if (ok) lastSummonAt = now
         return ok
